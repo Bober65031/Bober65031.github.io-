@@ -22,7 +22,7 @@ button.sec{background:transparent;color:var(--fg);border:2px solid var(--mut);mi
 [hidden]{display:none!important}
 svg{display:block;margin:auto}
 </style></head><body><main>
-<h1>Zbieżność przednich kół</h1>
+<h1>Zbieżność kół</h1>
 
 <div id="setup">
 <section><b>Przygotuj auto (zaznacz wszystko)</b>
@@ -48,142 +48,83 @@ svg{display:block;margin:auto}
 <p class="mut" id="err"></p>
 </div>
 
-<div id="meas" hidden>
-<section>
-<div class="mut" id="count"></div>
-<div class="big" id="side"></div>
-<p id="how"></p>
-<svg width="120" height="120" viewBox="-60 -60 120 120" aria-label="Poziomica"><circle r="55" fill="none" stroke="currentColor"/><circle r="17" fill="none" stroke="currentColor" stroke-dasharray="4"/><circle id="bub" r="12"/></svg>
-<p id="status" role="status" style="text-align:center;min-height:3em"></p>
-<button id="go">Mierz</button>
-<button class="sec" id="redo">Powtórz serię od lewego</button>
-</section>
-<section class="mut" id="hist">Brak ukończonych serii.</section>
-</div>
-
-<div id="result" hidden>
-<section style="text-align:center">
-<div id="verdict" style="font-weight:700"></div>
-<div class="big" id="val"></div>
-<div id="alt" class="mut"></div>
-<svg width="220" height="130" viewBox="0 0 220 130" aria-label="Widok kół z góry, kąt przesadzony"><text x="110" y="14" text-anchor="middle" fill="currentColor" font-size="13">przód auta</text><rect id="wl" x="45" y="30" width="26" height="90" rx="8" fill="currentColor"/><rect id="wr" x="149" y="30" width="26" height="90" rx="8" fill="currentColor"/><path d="M71 75H149" stroke="currentColor" stroke-width="4"/></svg>
-</section>
-<section id="advice"></section>
-<button id="again">Mierz ponownie po regulacji</button>
-<button class="sec" id="back">Zmień dane</button>
-</div>
-
-<p class="mut">Kompas nie bierze udziału w pomiarze: stal auta i felgi zakłóca go o wiele stopni. Liczy się żyroskop. To przyrząd amatorski, więc po regulacji sprawdź geometrię w warsztacie.</p>
-</main>
-<script>
-const $=id=>document.getElementById(id);
-const wrap=a=>((a+540)%360)-180;
-const boxes=[...document.querySelectorAll('[type=checkbox]')];
-let live=null,last=0,listening=false,step=0,pts=[],series=[],cap=null,audio,lock;
-const fields=['rim','unit','target','tol'];
-try{const s=JSON.parse(localStorage.getItem('toe')||'{}');fields.forEach(f=>{if(s[f])$(f).value=s[f]})}catch(e){}
-
-function ready(){
-  const r=+$('rim').value,t=$('target').value,o=$('tol').value;
-  $('start').disabled=!(boxes.every(b=>b.checked)&&r>=10&&r<=24&&t!==''&&+o>0);
-  try{localStorage.setItem('toe',JSON.stringify(Object.fromEntries(fields.map(f=>[f,$(f).value]))))}catch(e){}
-}
+<div id="meas" hidden><section>
+<div class="mut" id="count"></div><div class="big" id="side" style="font-size:36px"></div>
+<p class="mut">Profil przy feldze, „PRZÓD” zawsze do przodu auta. Odczyt robi się sam.</p>
+<div style="display:flex;justify-content:space-around;align-items:center">
+<svg width="100" height="140" viewBox="0 0 100 140" style="margin:0" aria-label="Auto z góry, przód u góry" fill="currentColor"><rect x="25" y="8" width="50" height="124" rx="14" opacity=".12"/><rect id="w2" x="8" y="18" width="16" height="32" rx="4"/><rect id="w3" x="76" y="18" width="16" height="32" rx="4"/><rect id="w0" x="8" y="90" width="16" height="32" rx="4"/><rect id="w1" x="76" y="90" width="16" height="32" rx="4"/></svg>
+<svg width="110" height="110" viewBox="-60 -60 120 120" style="margin:0" aria-label="Poziomica"><circle r="55" fill="none" stroke="currentColor"/><circle r="17" fill="none" stroke="currentColor"/><circle id="bub" r="12"/></svg></div>
+<p id="status" role="status"></p><p class="bad" id="msg"></p><p class="mut" id="comp"></p>
+<button class="sec" id="undo">Cofnij ostatni odczyt</button><button class="sec" id="quit">Przerwij</button>
+</section></div>
+<div id="result" hidden><section id="out"></section><button id="again">Mierz ponownie</button><button class="sec" id="back">Zmień dane</button></div>
+<p class="mut">Zbieżność liczy żyroskop. Kompas służy do porównania i nie zmienia wyniku. Po regulacji sprawdź geometrię w warsztacie.</p>
+</main><script>
+const $=id=>document.getElementById(id),wrap=a=>((a+540)%360)-180,avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
+const W=['Tylne lewe','Tylne prawe','Przednie lewe','Przednie prawe'],ORDER=[0,1,0,1,3,2,3,2];
+let live,last=0,listening=false,on=false,pts=[],buf=[],ref=null,cref=null,prev=0,armed=false,audio,lock;
+const boxes=[...document.querySelectorAll('[type=checkbox]')],fields=['rim','unit','target','tol'];
+try{const v=JSON.parse(localStorage.getItem('toe')||'{}');fields.forEach(f=>{if(v[f])$(f).value=v[f]})}catch(e){}
+function ready(){$('start').disabled=!(boxes.every(b=>b.checked)&&$('rim').value>=10&&$('target').value!==''&&+$('tol').value>0);try{localStorage.setItem('toe',JSON.stringify(Object.fromEntries(fields.map(f=>[f,$(f).value]))))}catch(e){}}
 $('setup').addEventListener('input',ready);
 $('neg').onclick=e=>{e.preventDefault();if($('target').value)$('target').value=-$('target').value;ready()};
-
-const D=()=>$('rim').value*25.4;
-const toDeg=v=>$('unit').value==='mm'?Math.asin(v/D())*180/Math.PI:$('unit').value==='min'?v/60:+v;
-const toMm=d=>D()*Math.sin(d*Math.PI/180);
-const fmt=d=>{const u=$('unit').value;return u==='mm'?toMm(d).toFixed(1)+' mm':u==='min'?Math.round(d*60)+'′':d.toFixed(2)+'°'};
-
-function beep(f,n=1){if(!audio)return;for(let i=0;i<n;i++){const o=audio.createOscillator(),t=audio.currentTime+i*.22;o.frequency.value=f;o.connect(audio.destination);o.start(t);o.stop(t+.15)}}
+const D=()=>$('rim').value*25.4,rad=Math.PI/180;
+const toDeg=v=>$('unit').value==='mm'?Math.asin(v/D())/rad:$('unit').value==='min'?v/60:+v;
+const fmt=d=>$('unit').value==='mm'?(D()*Math.sin(d*rad)).toFixed(1)+' mm':$('unit').value==='min'?Math.round(d*60)+'′':d.toFixed(2)+'°';
+function beep(f,n=1){for(let i=0;audio&&i<n;i++){const o=audio.createOscillator(),t=audio.currentTime+i*.22;o.frequency.value=f;o.connect(audio.destination);o.start(t);o.stop(t+.15)}}
 async function wake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
-
-$('start').onclick=async()=>{
-  $('err').textContent='';
-  try{
-    audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();
-    const E=window.DeviceOrientationEvent;
-    if(!E)throw 0;
-    if(E.requestPermission&&await E.requestPermission()!=='granted')throw 0;
-  }catch(e){$('err').textContent='Brak dostępu do czujników. Otwórz stronę bezpośrednio w Safari (adres https), zamknij kartę, otwórz ponownie i wybierz „Pozwól”.';return}
-  if(!listening){addEventListener('deviceorientation',onOri);listening=true}
-  wake();
-  setTimeout(()=>{if(live){series=[];restart();show('meas')}else $('err').textContent='Czujniki nie wysyłają danych. Otwórz stronę w Safari na iPhonie.'},800);
-};
-
 function show(id){['setup','meas','result'].forEach(x=>$(x).hidden=x!==id);scrollTo(0,0)}
-function restart(msg){
-  step=0;pts=[];cap=null;ui();
-  $('status').textContent=msg||'';
-}
-function ui(){
-  $('count').textContent=`Seria ${series.length+1}, krok ${step+1} z 3`;
-  $('side').textContent=['Lewe koło','Prawe koło','Znów lewe'][step];
-  $('how').textContent=step===1?'Przejdź przed autem. Nie odwracaj profilu: „PRZÓD” nadal do przodu auta. Dociśnij do felgi.':'Przyłóż profil do felgi, „PRZÓD” w stronę przodu auta. Lewa strona to strona kierowcy w aucie z kierownicą po lewej.';
-  $('go').disabled=false;
-}
-
+function hold(){armed=false;buf=[];prev=live.alpha}
+function ui(){const w=ORDER[pts.length];$('count').textContent=`Odczyt ${pts.length+1} z 8`;$('side').textContent=W[w];[0,1,2,3].forEach(i=>$('w'+i).style.fill=i===w?'#ffc400':'currentColor')}
+function begin(m){pts=[];ref=cref=null;on=true;hold();ui();$('msg').textContent=m||'';show('meas')}
+function stop(id){on=false;show(id)}
+$('start').onclick=async()=>{
+ $('err').textContent='';
+ try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();const E=window.DeviceOrientationEvent;if(!E||E.requestPermission&&await E.requestPermission()!=='granted')throw 0}
+ catch(e){$('err').textContent='Brak dostępu do czujników. Otwórz stronę w Safari (https) i wybierz „Pozwól”.';return}
+ if(!listening){addEventListener('deviceorientation',onOri);listening=true}
+ wake();setTimeout(()=>live?begin():$('err').textContent='Czujniki nie wysyłają danych.',800)};
 function onOri(e){
-  if(e.alpha==null)return;
-  const now=performance.now();
-  if(last&&now-last>1500&&(step||cap))restart('Przerwa w odczycie czujników. Zacznij od lewego koła.');
-  last=now;live=e;
-  const level=Math.abs(e.beta)<8&&Math.abs(e.gamma)<8;
-  const b=$('bub'),c=v=>Math.max(-42,Math.min(42,v*2.1));
-  b.setAttribute('cx',c(e.gamma));b.setAttribute('cy',c(e.beta));
-  b.style.fill=level?'var(--ok)':'var(--bad)';
-  if(!cap||now<cap.from)return;
-  if(now>cap.end){cap=null;$('go').disabled=false;$('status').textContent='Nie udało się złapać bezruchu. Oprzyj profil pewniej i spróbuj ponownie.';beep(220,3);return}
-  if(!level){cap.buf=[];$('status').textContent='Wypoziomuj profil (kropka w środku).';return}
-  cap.buf.push({t:now,a:e.alpha});
-  const a0=cap.buf[0].a,d=cap.buf.map(s=>wrap(s.a-a0));
-  if(Math.max(...d)-Math.min(...d)>.15){cap.buf=[{t:now,a:e.alpha}];$('status').textContent='Trzymaj nieruchomo…';return}
-  const dur=now-cap.buf[0].t;
-  $('status').textContent=`Mierzę ${Math.min(100,Math.round(dur/25))}%`;
-  if(dur>=2500&&d.length>40)done(a0+d.reduce((x,y)=>x+y)/d.length,now);
-}
-
-$('go').onclick=()=>{
-  audio&&audio.resume();
-  const n=performance.now();
-  cap={from:n+1500,end:n+30000,buf:[]};
-  $('go').disabled=true;$('status').textContent='Nie dotykaj telefonu. Czekam na bezruch…';
-};
-$('redo').onclick=()=>restart();
-
-function done(a,t){
-  cap=null;pts.push({a,t});beep(880,1);
-  if(step<2){step++;ui();$('status').textContent='Zapisane.';return}
-  const [l1,r,l2]=pts,close=wrap(l2.a-l1.a);
-  if(l2.t-l1.t>120000){beep(220,3);return restart('Seria trwała ponad 2 minuty (dryf). Powtórz sprawniej.')}
-  if(Math.abs(close)>.5){beep(220,3);return restart(`Lewe koło różni się o ${close.toFixed(2)}° między odczytami. Sprawdź mocowanie telefonu i przyłożenie profilu.`)}
-  const toe=wrap(r.a-(l1.a+close*(r.t-l1.t)/(l2.t-l1.t)));
-  if(Math.abs(toe)>4){beep(220,3);return restart('Wynik nierealny. Czy profil został obrócony lub kierownica poruszona?')}
-  series.push(toe);beep(1200,2);
-  $('hist').textContent='Serie: '+series.map(fmt).join(', ');
-  const three=series.slice(-3);
-  if(three.length===3&&Math.max(...three)-Math.min(...three)<=.2)return finish([...three].sort((x,y)=>x-y)[1]);
-  restart(series.length<3?'Seria gotowa. Odsuń profil i zacznij następną.':'Trzy ostatnie serie za bardzo się różnią. Zrób kolejną, uważniej przykładając profil.');
-}
-
-function finish(toe){
-  const target=toDeg($('target').value),tol=Math.abs(toDeg($('tol').value)),diff=target-toe,ok=Math.abs(diff)<=tol;
-  $('verdict').textContent=ok?'W tolerancji':'Poza tolerancją';
-  $('verdict').className=ok?'ok':'bad';
-  $('val').textContent=fmt(toe);
-  $('alt').textContent=`${toe>=0?'zbieżność':'rozbieżność'}: ${toMm(toe).toFixed(1)} mm, ${toe.toFixed(2)}°. Cel: ${fmt(target)}`;
-  const v=Math.max(-12,Math.min(12,toe*12));
-  $('wl').setAttribute('transform',`rotate(${v} 58 75)`);$('wr').setAttribute('transform',`rotate(${-v} 162 75)`);
-  $('advice').innerHTML=ok?'Nie reguluj. Jeśli właśnie kręciłeś drążkami, dokręć kontrnakrętki, przetocz auto i zmierz jeszcze raz.':
-  `<b>Przód każdego koła przestaw ${diff>0?'do środka':'na zewnątrz'} o ${fmt(Math.abs(diff)/2)}</b> (łącznie ${fmt(Math.abs(diff))}).<ol><li>Poluzuj kontrnakrętki, nie ruszaj kierownicy.</li><li>Obróć oba drążki o tyle samo, zacznij od ¼ obrotu. Kierunek gwintu sprawdź po efekcie.</li><li>Dokręć, przetocz auto 2–3 m i zmierz ponownie.</li></ol>`;
-  show('result');
-}
-$('again').onclick=()=>{series=[];$('hist').textContent='Brak ukończonych serii.';restart();show('meas')};
-$('back').onclick=()=>{series=[];$('hist').textContent='Brak ukończonych serii.';restart();show('setup')};
-
-document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){if(!$('meas').hidden)restart('Aplikacja była w tle. Zacznij serię od lewego koła.')}else if(listening)wake();
-});
+ if(e.alpha==null)return;
+ const now=performance.now(),gap=last&&now-last>1500;last=now;live=e;
+ const level=Math.abs(e.beta)<8&&Math.abs(e.gamma)<8,c=v=>Math.max(-42,Math.min(42,v*2.1)),h=e.webkitCompassHeading;
+ $('bub').setAttribute('cx',c(e.gamma));$('bub').setAttribute('cy',c(e.beta));$('bub').style.fill=level?'var(--ok)':'var(--bad)';
+ $('comp').textContent=h>=0?`Kompas: ${Math.round(h)}° (deklarowany błąd ±${Math.round(e.webkitCompassAccuracy)}°)`:'Kompas: brak danych';
+ if(!on)return;
+ if(gap&&pts.length)return begin('Przerwa w pracy czujników. Zacznij okrążenie od nowa.');
+ if(!armed){$('status').textContent=`Przenieś profil: ${W[ORDER[pts.length]]}`;if(!level||Math.abs(wrap(e.alpha-prev))>5)armed=true;return}
+ if(!level){buf=[];$('status').textContent='Wypoziomuj profil.';return}
+ buf.push({t:now,a:e.alpha,h});
+ const a0=buf[0].a,d=buf.map(p=>wrap(p.a-a0));
+ if(Math.max(...d)-Math.min(...d)>.15){buf=[buf.pop()];$('status').textContent='Dociśnij do felgi i trzymaj nieruchomo…';return}
+ const dur=now-buf[0].t;$('status').textContent=`Mierzę ${Math.min(100,Math.round(dur/25))}%`;
+ if(dur<2500||buf.length<40)return;
+ const a=a0+avg(d);if(ref===null)ref=a;
+ let k=null;if(buf.every(p=>p.h>=0)){const h0=buf[0].h,m=h0+avg(buf.map(p=>wrap(p.h-h0)));if(cref===null)cref=m;k=-wrap(m-cref)}
+ pts.push({t:now/1000,x:wrap(a-ref),k});$('msg').textContent='';hold();
+ if(pts.length<8){beep(880);ui()}else finish()}
+function fit(key,drift){
+ const pairs=[0,1,2,3].map(w=>pts.filter((p,i)=>ORDER[i]===w));
+ let n=0,q=0;pairs.forEach(([i,j])=>{const dt=j.t-i.t;n+=(j[key]-i[key])*dt;q+=dt*dt});
+ const r=drift?n/q:0,t0=pts[0].t;
+ return{h:pairs.map(p=>avg(p.map(v=>v[key]-r*(v.t-t0)))),res:Math.max(...pairs.map(([i,j])=>Math.abs(j[key]-i[key]-r*(j.t-i.t))))}}
+function front(h){return h[3]-h[2]}
+function finish(){
+ const {h,res}=fit('x',true);
+ if(pts[7].t-pts[0].t>480||res>.35){beep(220,3);return begin('Okrążenie się nie domyka (za długo, ruszony telefon lub źle przyłożony profil). Nie pokazuję wyniku, powtórz.')}
+ beep(1200,2);
+ const T=(h[0]+h[1])/2,total=front(h),off=(h[2]+h[3])/2-T,goal=toDeg($('target').value),tol=Math.abs(toDeg($('tol').value));
+ const row=(name,v)=>{const d=goal/2-v;return `<p><b>${name}: ${fmt(v)}</b><br>${Math.abs(d)<=tol/2?'<span class="ok">bez regulacji</span>':`przód koła ${d>0?'do środka':'na zewnątrz'} o ${fmt(Math.abs(d))}`}</p>`};
+ let k='Kompas: brak danych.';
+ if(pts.every(p=>p.k!==null)){const c=fit('k',false);k=`Przednia całkowita wg kompasu: ${front(c.h).toFixed(1)}° (żyroskop: ${total.toFixed(2)}°). Kompas na tym samym kole różnił się między odczytami nawet o ${c.res.toFixed(1)}°.`}
+ $('out').innerHTML=`<div>Pewność: <b>${res<=.08?'wysoka':res<=.2?'średnia':'niska, powtórz przed regulacją'}</b></div>
+ <div class="big">${fmt(total)}</div><div class="mut">przód razem (plus to zbieżność), cel ${fmt(goal)}</div>
+ ${row('Przednie lewe',h[0]/2+h[1]/2-h[2])}${row('Przednie prawe',h[3]-T)}
+ <p>Tył razem: ${fmt(h[1]-h[0])}</p><p>Kierunek przednich kół względem linii jazdy: ${Math.abs(off).toFixed(2)}° w ${off>0?'lewo':'prawo'}.</p><p class="mut">${k}</p>`;
+ stop('result')}
+$('undo').onclick=()=>{pts.pop();hold();ui()};
+$('quit').onclick=$('back').onclick=()=>stop('setup');
+$('again').onclick=()=>begin();
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(on)begin('Apka była w tle. Zacznij od nowa.')}else if(listening)wake()});
 ready();
 </script></body></html>
